@@ -1,0 +1,26 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VoxLink Static Demo</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#17212b;font:15px system-ui}.wrap{max-width:850px;margin:28px auto;padding:16px}.card{background:white;border:1px solid #e4eaee;border-radius:18px;padding:18px;margin:12px 0}.row{display:flex;gap:8px;flex-wrap:wrap}input,textarea,select,button{font:inherit;padding:11px;border:1px solid #dce3e8;border-radius:10px}input,textarea{min-width:180px;flex:1}button{background:#087f5b;color:white;border:0;cursor:pointer}.log{height:190px;overflow:auto;background:#f7f9fa;border-radius:10px;padding:12px}video{width:48%;background:#111;border-radius:12px;min-height:140px}.muted{color:#667781;font-size:13px}
+</style><div class="wrap"><h1>VoxLink · Static Mode</h1><p class="muted">بدون حساب کاربری و Backend؛ برای اتصال دو نفر، کد دعوت و پاسخ را بین دو مرورگر ردوبدل کنید.</p>
+<section class="card"><h3>۱. ساخت اتصال</h3><div class="row"><select id="kind"><option value="chat">متن و فایل</option><option value="audio">تماس صوتی</option><option value="video">تماس تصویری</option></select><select id="quality"><option>low</option><option selected>balanced</option><option>high</option><option>ultra</option></select><button id="create">ساخت کد دعوت</button></div><textarea id="invite" rows="5" placeholder="کد دعوت اینجا نمایش داده می‌شود"></textarea><button id="copyInvite">کپی دعوت</button></section>
+<section class="card"><h3>۲. پذیرش دعوت یا اعمال پاسخ</h3><textarea id="incoming" rows="5" placeholder="کد دعوت طرف مقابل یا پاسخ اتصال را وارد کنید"></textarea><div class="row"><button id="accept">پذیرش دعوت و ساخت پاسخ</button><button id="apply">اعمال پاسخ طرف مقابل</button><button id="copyAnswer">کپی پاسخ تولیدشده</button></div><textarea id="answer" rows="5" placeholder="پاسخ اتصال اینجا ساخته می‌شود"></textarea></section>
+<section class="card"><h3>۳. پیام و فایل</h3><div class="log" id="log"></div><div class="row"><input id="message" placeholder="پیام متنی"><button id="send">ارسال پیام</button><input id="file" type="file"><button id="sendFile">ارسال فایل</button></div></section>
+<section class="card"><h3>۴. صوت و تصویر</h3><div class="row"><button id="mic">قطع/وصل میکروفون</button><button id="cam">قطع/وصل دوربین</button><button id="screen">اشتراک صفحه</button><button id="hang">پایان تماس</button><select id="qualityLive"><option>low</option><option selected>balanced</option><option>high</option><option>ultra</option></select><button id="applyQuality">اعمال کیفیت</button></div><video id="remote" autoplay playsinline></video><video id="local" autoplay muted playsinline></video></section><p id="status" class="muted"></p></div>
+<script type="module">
+import VoxLink from "../voxlink.js";
+const v=new VoxLink({mode:"static"}),$=x=>document.getElementById(x);
+function status(s){$("status").textContent=s}
+function log(s){const p=document.createElement("p");p.textContent=s;$("log").append(p);$("log").scrollTop=$("log").scrollHeight}
+v.on("message",m=>log("پیام: "+m.text));v.on("file",({file})=>{const a=document.createElement("a");a.href=file.url;a.download=file.name;a.textContent="دریافت فایل: "+file.name;$("log").append(a);log("فایل دریافت شد: "+file.name)});
+v.on("localStream",({stream})=>$("local").srcObject=stream);v.on("remoteStream",({stream})=>$("remote").srcObject=stream);
+v.on("connectionStateChange",({state})=>status("وضعیت اتصال: "+state));v.on("fileProgress",p=>status(`ارسال فایل: ${p.percent||0}%`));v.on("error",e=>status(e.error.message));
+$("create").onclick=async()=>{try{const p=await v.createInvite({type:$("kind").value,videoQuality:$("quality").value});$("invite").value=JSON.stringify(p);status("کد دعوت ساخته شد؛ آن را برای مخاطب بفرستید.")}catch(e){status(e.message)}};
+$("accept").onclick=async()=>{try{const p=await v.acceptInvite($("incoming").value,{quality:$("quality").value});$("answer").value=JSON.stringify(p);status("پاسخ ساخته شد؛ آن را به سازنده دعوت برگردانید.")}catch(e){status(e.message)}};
+$("apply").onclick=async()=>{try{await v.applyAnswer($("incoming").value);status("پاسخ اعمال شد.")}catch(e){status(e.message)}};
+$("copyInvite").onclick=()=>navigator.clipboard.writeText($("invite").value);$("copyAnswer").onclick=()=>navigator.clipboard.writeText($("answer").value);
+$("send").onclick=()=>{try{const m=v.sendMessage(null,$("message").value);log("شما: "+m.text);$("message").value=""}catch(e){status(e.message)}};
+$("sendFile").onclick=async()=>{try{const f=$("file").files[0];if(f)await v.sendFile(null,f)}catch(e){status(e.message)}};
+let mic=true,cam=true;$("mic").onclick=()=>{mic=!mic;v.setMicrophoneEnabled(mic);status("میکروفون "+(mic?"روشن":"خاموش"))};$("cam").onclick=()=>{cam=!cam;v.setCameraEnabled(cam);status("دوربین "+(cam?"روشن":"خاموش"))};
+$("screen").onclick=()=>v.shareScreen().catch(e=>status(e.message));$("hang").onclick=()=>v.hangup();
+$("applyQuality").onclick=()=>v.changeQuality($("qualityLive").value).then(()=>status("کیفیت تغییر کرد"));
+</script></html>

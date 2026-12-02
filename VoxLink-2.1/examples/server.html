@@ -1,0 +1,13 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VoxLink Server Demo</title>
+<style>body{font:15px system-ui;background:#f3f6f8;color:#17212b}.wrap{max-width:850px;margin:25px auto;padding:15px}.card{background:white;border:1px solid #e5eaee;border-radius:16px;padding:16px;margin:12px 0}input,button{padding:10px;border:1px solid #ddd;border-radius:9px;margin:4px}button{background:#087f5b;color:white;border:0}.list{padding:8px;background:#f7f9fa;margin:5px;border-radius:8px}</style>
+<div class="wrap"><h1>VoxLink Server Mode</h1><p>برای حساب، جست‌وجو و تاریخچه به api.php نیاز دارد.</p><section class="card"><input id="u" placeholder="username"><input id="p" type="password" placeholder="password"><input id="n" placeholder="display name"><button id="reg">ثبت‌نام</button><button id="login">ورود</button><p id="status"></p></section><section class="card"><input id="q" placeholder="جست‌وجوی کاربر"><button id="search">جست‌وجو</button><div id="users"></div></section><section class="card"><input id="peer" placeholder="شناسه مخاطب"><div id="history"></div><input id="msg" placeholder="پیام"><button id="send">ارسال</button><input id="file" type="file"><button id="upload">ارسال فایل</button></section></div>
+<script type="module">
+import VoxLink from "../voxlink.js";const v=new VoxLink({mode:"server",apiUrl:"../server/api.php"}),$=x=>document.getElementById(x);
+const status=t=>$("status").textContent=t;v.on("message",m=>{const d=document.createElement("p");d.className="list";d.textContent=m.text||m.file?.name;$("history").append(d)});
+async function ready(p){try{await p;await v.start();status("وارد شدید: "+v.identity.username+" · "+v.identity.id)}catch(e){status(e.message)}}
+$("reg").onclick=()=>ready(v.register({username:$("u").value,password:$("p").value,displayName:$("n").value}));
+$("login").onclick=()=>ready(v.login({username:$("u").value,password:$("p").value}));
+$("search").onclick=async()=>{try{const users=await v.searchUsers($("q").value);$("users").replaceChildren(...users.map(u=>{const d=document.createElement("div");d.className="list";d.textContent=`${u.display_name} @${u.username} ${u.id} `;const b=document.createElement("button");b.textContent="افزودن";b.onclick=async()=>{await v.addContact(u.id);$("peer").value=u.id};d.append(b);return d}))}catch(e){status(e.message)}};
+$("send").onclick=async()=>{try{await v.sendMessage($("peer").value,$("msg").value);$("msg").value=""}catch(e){status(e.message)}};
+$("upload").onclick=async()=>{try{await v.sendFile($("peer").value,$("file").files[0]);status("فایل ارسال شد")}catch(e){status(e.message)}};
+</script></html>
