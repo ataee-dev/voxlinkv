@@ -1,7 +1,7 @@
 /*!
- * VoxLink v2.0.0 — Unified peer-to-peer communication library
- * Text chat + Voice/Video calls + File & Image transfer + Screen share
- * E2E optional encryption + Short pairing codes + Optional signaling server (PHP included)
+ * VoxLink v2.1.0 — Unified peer-to-peer communication library
+ * Text chat + optional mic/camera + standalone screen share + adaptive media controls
+ * Optional passphrase encryption + compressed pairing codes + optional signaling server
  * Single file, zero dependencies. Works on static hosting (HTML/PHP) via <script src="voxlink.js">
  *
  * USAGE (static site / PHP):
@@ -19,13 +19,13 @@
  *   localStream, remoteStream, connectionStateChange, iceStateChange, networkWarning,
  *   latency, screenShareEnded, screenShareStopped, hangup, peerHangup,
  *   inviteCreated, answerCreated, answerApplied, callInviteCreated, callAnswerCreated,
- *   callStarted, callAnswered, incomingCall, callRejected,
+ *   callStarted, callAnswered, incomingCall, callRejected, screenShareStarted, remoteScreenShareStarted,
  *   sigOnline, sigOffline, sigError, usersFound, roomCreated, peerJoined, peerLeft
  */
 (function (global) {
   'use strict';
 
-  const VERSION = '2.0.0';
+  const VERSION = '2.1.0';
 
   const DEFAULT_ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -33,6 +33,31 @@
   ];
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const QUALITY_PRESETS = Object.freeze({
+    auto:     { width: 1280, height: 720, frameRate: 30, maxBitrate: 1800000 },
+    low:      { width: 426,  height: 240, frameRate: 15, maxBitrate: 180000 },
+    balanced: { width: 640,  height: 360, frameRate: 24, maxBitrate: 500000 },
+    high:     { width: 1280, height: 720, frameRate: 30, maxBitrate: 1500000 },
+    ultra:    { width: 1920, height: 1080, frameRate: 30, maxBitrate: 3500000 }
+  });
+
+  function assertBrowserFeature(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+
+  function isSecureMediaContext() {
+    return typeof window === 'undefined' || window.isSecureContext || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  }
+
+  function mediaErrorMessage(error, kind = 'media') {
+    const name = error?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') return `Permission to access ${kind} was denied. Allow access in browser settings and try again.`;
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return `No compatible ${kind} device was found.`;
+    if (name === 'NotReadableError' || name === 'TrackStartError') return `${kind} is busy or cannot be started. Close other apps using it and retry.`;
+    if (name === 'OverconstrainedError') return `The requested ${kind} settings are not supported by this device.`;
+    if (name === 'AbortError') return `Access to ${kind} was interrupted. Try again.`;
+    return error?.message || `Unable to access ${kind}.`;
+  }
 
   const te = new TextEncoder();
   const td = new TextDecoder();
@@ -163,9 +188,15 @@
     #sendQueue = [];
     #incoming = new Map();
     #outgoing = new Map();
+    #messageSends = new Map();
     #pendingIce = [];
     #pingTimer = null;
     #typingSentAt = 0;
+    #negotiationQueue = Promise.resolve();
+    #remoteScreenStreamIds = new Set();
+    #remoteTrackStreams = new Map();
+    #statsTimer = null;
+    #lastStatsSample = null;
     #sig = { url: null, online: false, since: 0, timer: null, polling: false, room: null, peerId: null, pendingIncoming: null };
 
     constructor(options = {}) {
@@ -174,7 +205,7 @@
       }
       this.options = {
         iceServers: options.iceServers ?? DEFAULT_ICE_SERVERS,
-        iceGatheringTimeout: options.iceGatheringTimeout ?? 20000,
+        iceGatheringTimeout: options.iceGatheringTimeout ?? 12000,
         dataChannelLabel: options.dataChannelLabel ?? 'voxlink',
         maxMessageLength: options.maxMessageLength ?? 16000,
         chunkSize: options.chunkSize ?? 64 * 1024,
@@ -185,7 +216,14 @@
         storage: options.storage ?? true,
         identityStorageKey: options.identityStorageKey ?? 'voxlink.identity.v2',
         passphrase: options.passphrase ?? null,
-        signaling: options.signaling ?? null
+        signaling: options.signaling ?? null,
+        media: options.media ?? {},
+        quality: options.quality ?? 'auto',
+        statsInterval: options.statsInterval ?? 3000,
+        connectionTimeout: options.connectionTimeout ?? 30000,
+        maxFileSize: options.maxFileSize ?? 1024 * 1024 * 1024,
+        maxIncomingTransfers: options.maxIncomingTransfers ?? 8,
+        maxIncomingMessageSize: options.maxIncomingMessageSize ?? 1024 * 1024
       };
       this.user = this.#loadIdentity(options);
       this.#cryptoKeyPromise = this.options.passphrase ? deriveKey(this.options.passphrase) : null;
@@ -195,7 +233,11 @@
       this.channel = null;
       this.localStream = null;
       this.screenStream = null;
+      this._screenSenders = [];
       this.remoteStream = new MediaStream();
+      this.remoteVideoStream = new MediaStream();
+      this.remoteScreenStream = new MediaStream();
+      this.remoteAudioStream = new MediaStream();
       this.role = null;
       this.pendingInvite = null;
       this.pendingMediaType = 'chat';
@@ -208,9 +250,15 @@
       this.#sendQueue = [];
       this.#incoming = new Map();
       this.#outgoing = new Map();
+      this.#messageSends = new Map();
       this.#pendingIce = [];
       this.#pingTimer = null;
       this.#typingSentAt = 0;
+      this.#negotiationQueue = Promise.resolve();
+      this.#remoteScreenStreamIds = new Set();
+      this.#remoteTrackStreams = new Map();
+      this.#statsTimer = null;
+      this.#lastStatsSample = null;
 
       // signaling state
       this.#sig = { url: null, online: false, since: 0, timer: null, polling: false, room: null, peerId: null, pendingIncoming: null };
@@ -224,8 +272,8 @@
 
     #loadIdentity(options) {
       let saved = null;
-      if (this.options.storage !== false) {
-        saved = safeJsonParse(localStorage.getItem(this.options.identityStorageKey) || 'null');
+      if (this.options.storage !== false && typeof localStorage !== 'undefined') {
+        try { saved = safeJsonParse(localStorage.getItem(this.options.identityStorageKey) || 'null'); } catch {}
       }
       const id = options.userId || saved?.id || makeId('VX', 6);
       const username = options.username || saved?.username || `User-${id.slice(-4)}`;
@@ -236,7 +284,7 @@
     }
 
     #saveIdentity(identity) {
-      if (this.options.storage === false) return;
+      if (this.options.storage === false || typeof localStorage === 'undefined') return;
       try { localStorage.setItem(this.options.identityStorageKey, JSON.stringify(identity)); } catch {}
     }
 
@@ -247,7 +295,8 @@
         ...this.user,
         client: 'voxlink',
         version: VERSION,
-        enc: !!this.options.passphrase
+        enc: !!this.options.passphrase,
+        encryptionMode: this.options.passphrase ? 'shared-passphrase-aes-gcm' : 'none'
       };
     }
 
@@ -301,42 +350,91 @@
     get isSignalingOnline() { return this.#sig.online; }
     get roomCode() { return this.#sig.room; }
     get isEncrypted() { return !!this.options.passphrase; }
+    get hasMicrophone() { return !!this.localStream?.getAudioTracks().some((t) => t.readyState === 'live'); }
+    get hasCamera() { return !!this.localStream?.getVideoTracks().some((t) => t.readyState === 'live'); }
+    get isScreenSharing() { return !!this.screenStream?.getVideoTracks().some((t) => t.readyState === 'live'); }
+    get mediaState() {
+      return { microphone: this.hasMicrophone, camera: this.hasCamera, screen: this.isScreenSharing,
+        remoteAudio: this.remoteAudioStream.getAudioTracks().length > 0,
+        remoteVideo: this.remoteVideoStream.getVideoTracks().length > 0,
+        remoteScreen: this.remoteScreenStream.getVideoTracks().length > 0 };
+    }
     getLocalStream() { return this.localStream; }
     getRemoteStream() { return this.remoteStream; }
+    getRemoteVideoStream() { return this.remoteVideoStream; }
+    getRemoteScreenStream() { return this.remoteScreenStream; }
+    getRemoteAudioStream() { return this.remoteAudioStream; }
 
     /* ---------------- peer connection ---------------- */
 
     #createPeer() {
+      const previousLocal = this.localStream;
+      const previousScreen = this.screenStream;
+      this.localStream = null;
+      this.screenStream = null;
+      previousLocal?.getTracks().forEach((track) => track.stop());
+      previousScreen?.getTracks().forEach((track) => track.stop());
+      this._screenSender = null;
+      this._screenSenders = [];
       this.#disposePeer();
       this.closed = false;
       this.remoteStream = new MediaStream();
-      const pc = new RTCPeerConnection({ iceServers: this.options.iceServers });
+      this.remoteVideoStream = new MediaStream();
+      this.remoteScreenStream = new MediaStream();
+      this.remoteAudioStream = new MediaStream();
+      this.#remoteScreenStreamIds.clear();
+      this.#remoteTrackStreams.clear();
+      const pc = new RTCPeerConnection({ iceServers: this.options.iceServers, bundlePolicy: 'max-bundle' });
       this.pc = pc;
 
       pc.addEventListener('icecandidate', (event) => {
         if (event.candidate && this.#sig.online && this.#sig.peerId) {
-          this.#sigSend({ to: this.#sig.peerId, kind: 'ice', data: { candidate: event.candidate.toJSON() } }).catch(() => {});
+          this.#sigSend({ to: this.#sig.peerId, kind: 'ice', data: { candidate: event.candidate.toJSON() } }).catch((error) => this.emit('sigError', { error: error.message }));
         }
       });
-
+      pc.addEventListener('icecandidateerror', (event) => this.emit('iceCandidateError', {
+        url: event.url, code: event.errorCode, text: event.errorText, address: event.address || null
+      }));
       pc.addEventListener('iceconnectionstatechange', () => {
         this.emit('iceStateChange', { state: pc.iceConnectionState });
         if (['failed', 'disconnected'].includes(pc.iceConnectionState)) {
           this.emit('networkWarning', { state: pc.iceConnectionState });
+          if (pc.iceConnectionState === 'failed') this.emit('iceRestartNeeded', {});
         }
       });
-
       pc.addEventListener('connectionstatechange', () => {
         this.emit('connectionStateChange', { state: pc.connectionState });
+        if (pc.connectionState === 'connected') {
+          this.emit('connectionReady', { state: pc.connectionState });
+          this.#startStats();
+        } else if (['failed', 'closed'].includes(pc.connectionState)) {
+          this.#stopStats();
+        }
       });
-
+      pc.addEventListener('signalingstatechange', () => this.emit('signalingStateChange', { state: pc.signalingState }));
       pc.addEventListener('track', (event) => {
         const stream = event.streams?.[0];
-        if (stream) this.remoteStream = stream;
-        else this.remoteStream.addTrack(event.track);
-        this.emit('remoteStream', { stream: this.remoteStream, track: event.track });
+        if (stream) {
+          this.#remoteTrackStreams.set(event.track.id, stream.id);
+          for (const track of stream.getTracks()) {
+            if (!this.remoteStream.getTracks().some((t) => t.id === track.id)) this.remoteStream.addTrack(track);
+            if (track.kind === 'audio' && !this.remoteAudioStream.getTracks().some((t) => t.id === track.id)) this.remoteAudioStream.addTrack(track);
+            if (track.kind === 'video') {
+              const target = this.#remoteScreenStreamIds.has(stream.id) ? this.remoteScreenStream : this.remoteVideoStream;
+              if (!target.getTracks().some((t) => t.id === track.id)) target.addTrack(track);
+            }
+          }
+        } else {
+          if (!this.remoteStream.getTracks().some((t) => t.id === event.track.id)) this.remoteStream.addTrack(event.track);
+          if (event.track.kind === 'audio') this.remoteAudioStream.addTrack(event.track);
+          else this.remoteVideoStream.addTrack(event.track);
+        }
+        const payload = { stream: stream || this.remoteStream, track: event.track, streams: event.streams || [] };
+        this.emit('remoteStream', payload);
+        if (event.track.kind === 'audio') this.emit('remoteAudioStream', payload);
+        else this.emit('remoteVideoTrack', payload);
+        event.track.addEventListener('ended', () => this.emit('remoteTrackEnded', { track: event.track }));
       });
-
       pc.addEventListener('datachannel', (event) => this.#attachChannel(event.channel));
       return pc;
     }
@@ -356,14 +454,17 @@
         this.#stopPing();
         this.emit('chatClosed', {});
       });
+      channel.addEventListener('error', (event) => this.emit('dataChannelError', { event }));
       channel.addEventListener('bufferedamountlow', () => this.#flushQueue());
       channel.addEventListener('message', (event) => this.#handleFrame(event.data));
     }
 
     #disposePeer() {
       this.#stopPing();
+      this.#stopStats();
+      this.#lastStatsSample = null;
       if (this.channel) { try { this.channel.close(); } catch {} }
-      for (const item of this.#sendQueue) item.resolve?.();
+      for (const item of this.#sendQueue) item.reject?.(new Error('Connection closed before queued data was sent.'));
       this.#sendQueue = [];
       for (const [, state] of this.#outgoing) state.cancelled = true;
       this.#outgoing.clear();
@@ -375,20 +476,97 @@
       this.#pendingIce = [];
     }
 
-    async #getMedia(type) {
-      if (type === 'chat') return null;
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error('Microphone/camera access is unavailable. Use HTTPS or localhost.');
+    async #getMedia(type, mediaOptions = {}) {
+      if (type === 'chat' || type === 'screen') return null;
+      const defaults = type === 'video' ? { audio: true, video: true } : { audio: true, video: false };
+      const requested = { ...defaults, ...(this.options.media || {}), ...(mediaOptions || {}) };
+      const audio = requested.audio === false ? false : (requested.audio === true || requested.audio == null ? true : requested.audio);
+      let video = requested.video === false ? false : requested.video;
+      if (video === true || video == null) {
+        const preset = QUALITY_PRESETS[mediaOptions.quality || this.options.quality] || QUALITY_PRESETS.auto;
+        video = { width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.frameRate, max: preset.frameRate } };
       }
-      const constraints = type === 'video'
-        ? { audio: true, video: { width: { ideal: 1280 }, height: { ideal: 720 } } }
-        : { audio: true, video: false };
-      this.localStream = await navigator.mediaDevices.getUserMedia(constraints);
-      for (const track of this.localStream.getTracks()) {
-        this.pc.addTrack(track, this.localStream);
+      if (!audio && !video) return null;
+      if (!isSecureMediaContext()) throw new Error('Camera and microphone require HTTPS or localhost.');
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser does not support microphone/camera capture.');
+      let stream = null;
+      let captureError = null;
+      const attempts = [{ audio, video }];
+      if (audio && video) {
+        attempts.push({ audio, video: false }, { audio: false, video });
       }
-      this.emit('localStream', { stream: this.localStream, type });
+      for (let index = 0; index < attempts.length; index++) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(attempts[index]);
+          if (index > 0) this.emit('mediaFallback', {
+            requested: { audio: !!audio, video: !!video },
+            acquired: { audio: stream.getAudioTracks().length > 0, video: stream.getVideoTracks().length > 0 },
+            reason: captureError?.name || 'device-unavailable'
+          });
+          break;
+        } catch (error) { captureError = error; }
+      }
+      if (!stream) {
+        if (mediaOptions.allowReceiveOnly === false) {
+          const requestedKinds = [audio && 'microphone', video && 'camera'].filter(Boolean).join(' and ');
+          throw new Error(mediaErrorMessage(captureError, requestedKinds || 'media'));
+        }
+        // A missing/denied local device must not prevent a receive-only call.
+        for (const [kind, wanted] of [['audio', !!audio], ['video', !!video]]) {
+          if (!wanted) continue;
+          const already = this.pc?.getTransceivers().some((t) => t.sender.track?.kind === kind || t.receiver.track?.kind === kind);
+          if (!already) this.pc.addTransceiver(kind, { direction: 'recvonly' });
+        }
+        this.emit('mediaUnavailable', { error: captureError ? mediaErrorMessage(captureError, 'microphone/camera') : 'No local media device was acquired.', receiveOnly: true });
+        this.emit('mediaStateChange', this.mediaState);
+        return null;
+      }
+      if (!this.pc) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error('Peer connection is not initialized.');
+      }
+      this.localStream = this.localStream || new MediaStream();
+      for (const track of stream.getTracks()) {
+        const existing = this.localStream.getTracks().find((t) => t.kind === track.kind && t.readyState === 'live');
+        if (existing) {
+          const sender = this.pc.getSenders().find((item) => item.track === existing);
+          if (sender) await sender.replaceTrack(track);
+          existing.stop();
+          this.localStream.removeTrack(existing);
+        } else {
+          const reusable = this.pc.getTransceivers().find((transceiver) => !transceiver.sender.track && transceiver.receiver.track?.kind === track.kind);
+          if (reusable) { await reusable.sender.replaceTrack(track); reusable.direction = 'sendrecv'; }
+          else this.pc.addTrack(track, this.localStream);
+        }
+        this.localStream.addTrack(track);
+      }
+      this.emit('localStream', { stream: this.localStream, type, media: { audio: !!audio, video: !!video } });
+      this.emit('mediaStateChange', this.mediaState);
       return this.localStream;
+    }
+
+    async #getScreen(options = {}) {
+      if (!isSecureMediaContext()) throw new Error('Screen sharing requires HTTPS or localhost.');
+      if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Screen sharing is not supported in this browser.');
+      if (this.screenStream) throw new Error('Screen sharing is already active. Stop it before starting another share.');
+      const quality = QUALITY_PRESETS[options.quality || this.options.quality] || QUALITY_PRESETS.auto;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: quality.frameRate, max: quality.frameRate }, width: { ideal: quality.width }, height: { ideal: quality.height } },
+          audio: !!options.systemAudio
+        });
+      } catch (error) {
+        throw new Error(mediaErrorMessage(error, 'screen capture'));
+      }
+      const track = stream.getVideoTracks()[0];
+      if (!track) { stream.getTracks().forEach((t) => t.stop()); throw new Error('The browser did not provide a screen video track.'); }
+      this.screenStream = stream;
+      track.addEventListener('ended', () => {
+        if (this.screenStream === stream) this.stopScreenShare().catch(() => {});
+      }, { once: true });
+      this.emit('screenShareStartedLocal', { stream, track, settings: track.getSettings?.() || {} });
+      return stream;
     }
 
     #makePayload(type, description, extra = {}) {
@@ -405,44 +583,70 @@
       };
     }
 
-    async #gatherAndDescribe(description) {
+    async #gatherAndDescribe(description, { timeout = this.options.iceGatheringTimeout, allowPartial = false } = {}) {
       await this.pc.setLocalDescription(description);
-      await waitForIceGathering(this.pc, this.options.iceGatheringTimeout);
+      try {
+        await waitForIceGathering(this.pc, timeout);
+      } catch (error) {
+        if (!allowPartial) throw error;
+        this.emit('iceGatheringIncomplete', { state: this.pc.iceGatheringState, timeout, warning: error.message });
+      }
       return { type: this.pc.localDescription.type, sdp: this.pc.localDescription.sdp };
     }
 
     /* ---------------- manual pairing (code exchange, works on pure static sites) ---------------- */
 
-    async createInvite({ type = 'chat' } = {}) {
-      if (!['chat', 'audio', 'video'].includes(type)) throw new Error('type must be chat, audio, or video.');
+    async createInvite({ type = 'chat', media, quality, dataChannel = true, systemAudio = false, fast = false } = {}) {
+      if (!['chat', 'audio', 'video', 'screen', 'video-only', 'audio-only'].includes(type)) throw new Error('Unsupported connection type.');
+      if (type === 'video-only') { type = 'video'; media = { ...(media || {}), audio: false }; }
+      if (type === 'audio-only') { type = 'audio'; media = { ...(media || {}), video: false }; }
       const pc = this.#createPeer();
       this.role = 'offerer';
       this.pendingMediaType = type;
-      this.#attachChannel(pc.createDataChannel(this.options.dataChannelLabel, { ordered: true }));
-      await this.#getMedia(type);
-      const offer = await pc.createOffer();
-      const description = await this.#gatherAndDescribe(offer);
-      const payload = this.#makePayload(type, description);
-      this.pendingInvite = payload;
-      this.emit('inviteCreated', { payload, text: JSON.stringify(payload) });
-      return payload;
+      try {
+        if (dataChannel) this.#attachChannel(pc.createDataChannel(this.options.dataChannelLabel, { ordered: true }));
+        if (type === 'screen') {
+          const screen = await this.#getScreen({ quality, systemAudio });
+          this._screenSenders = screen.getTracks().map((track) => this.pc.addTrack(track, screen));
+          this._screenSender = this._screenSenders[0] || null;
+        } else await this.#getMedia(type, { ...(media || {}), quality });
+        if (type === 'screen') this.#sendFrame({ kind: 'vl-screen-start', streamId: this.screenStream?.id, audio: !!this.screenStream?.getAudioTracks().length });
+        const offer = await pc.createOffer();
+        const description = await this.#gatherAndDescribe(offer, fast ? { timeout: Math.min(7000, this.options.iceGatheringTimeout), allowPartial: true } : {});
+        const payload = this.#makePayload(type, description, { media: { audio: this.hasMicrophone, video: this.hasCamera, screen: this.isScreenSharing } });
+        this.pendingInvite = payload;
+        this.emit(type === 'screen' ? 'screenShareInviteCreated' : 'inviteCreated', { payload, text: JSON.stringify(payload), type });
+        return payload;
+      } catch (error) {
+        this.localStream?.getTracks().forEach((track) => track.stop());
+        this.screenStream?.getTracks().forEach((track) => track.stop());
+        this.localStream = null; this.screenStream = null;
+        this.#disposePeer(); this.role = null; this.pendingInvite = null;
+        throw error;
+      }
     }
 
-    async acceptInvite(inviteInput, { mediaType } = {}) {
+    async acceptInvite(inviteInput, { mediaType, media } = {}) {
       const invite = await normalizePairingAsync(inviteInput);
       const type = mediaType || invite.payload.type || 'chat';
-      if (!['chat', 'audio', 'video'].includes(type)) throw new Error('Unsupported media type.');
+      if (!['chat', 'audio', 'video', 'screen'].includes(type)) throw new Error('Unsupported media type.');
       const pc = this.#createPeer();
       this.role = 'answerer';
       this.pendingMediaType = type;
-      await pc.setRemoteDescription(invite.payload.description);
-      await this.#getMedia(type);
-      const answer = await pc.createAnswer();
-      const description = await this.#gatherAndDescribe(answer);
-      const payload = this.#makePayload(type, description, { replyTo: invite.payload.from?.id });
-      this.pendingInvite = payload;
-      this.emit('answerCreated', { payload, text: JSON.stringify(payload) });
-      return payload;
+      try {
+        await pc.setRemoteDescription(invite.payload.description);
+        if (type !== 'screen') await this.#getMedia(type, media || {});
+        const answer = await pc.createAnswer();
+        const description = await this.#gatherAndDescribe(answer);
+        const payload = this.#makePayload(type, description, { replyTo: invite.payload.from?.id });
+        this.pendingInvite = payload;
+        this.emit('answerCreated', { payload, text: JSON.stringify(payload) });
+        return payload;
+      } catch (error) {
+        this.localStream?.getTracks().forEach((track) => track.stop());
+        this.localStream = null; this.#disposePeer(); this.role = null;
+        throw error;
+      }
     }
 
     async applyAnswer(answerInput) {
@@ -466,13 +670,37 @@
       return normalizePairingAsync(code);
     }
 
+    async createPairingCode(options = {}) {
+      const payload = await this.createInvite({ ...options, fast: options.fast !== false });
+      const code = await this.encodePairingCode(payload);
+      this.emit('pairingCodeCreated', { code, payload, type: options.type || 'chat' });
+      return code;
+    }
+
+    async acceptPairingCode(code, options = {}) {
+      const payload = await this.decodePairingCode(code);
+      return this.acceptInvite(payload, options);
+    }
+
+    async createChatInvite() { return this.createInvite({ type: 'chat' }); }
+    async createAudioInvite(options = {}) { return this.createInvite({ ...options, type: 'audio' }); }
+    async createVideoInvite(options = {}) { return this.createInvite({ ...options, type: 'video' }); }
+    async createAudioOnlyInvite(options = {}) { return this.createInvite({ ...options, type: 'audio-only' }); }
+    async createVideoOnlyInvite(options = {}) { return this.createInvite({ ...options, type: 'video-only' }); }
+    async createScreenShareInvite(options = {}) { return this.createInvite({ ...options, type: 'screen' }); }
+    async startAudioCall(options = {}) { return this.call({ ...options, type: 'audio' }); }
+    async startVideoCall(options = {}) { return this.call({ ...options, type: 'video' }); }
+    async createScreenShareCode(options = {}) { return this.createPairingCode({ ...options, type: 'screen' }); }
+
+
     /* ---------------- renegotiation / calls ---------------- */
 
-    async call({ type = 'audio' } = {}) {
+    async call({ type = 'audio', media, quality } = {}) {
       if (!this.pc || this.pc.connectionState === 'closed') {
-        return this.createInvite({ type });
+        return this.createInvite({ type, media, quality });
       }
       if (!['audio', 'video'].includes(type)) throw new Error('A call must be audio or video.');
+      if (this.pc.signalingState !== 'stable') throw new Error('A negotiation is already in progress. Finish the pending invite/answer first.');
       if (this.localStream) {
         const hasVideo = this.localStream.getVideoTracks().length > 0;
         const hasAudio = this.localStream.getAudioTracks().length > 0;
@@ -481,20 +709,26 @@
           return null;
         }
       }
-      await this.#getMedia(type);
+      const mediaOptions = { ...(media || {}) };
+      if (type === 'video' && this.hasMicrophone && mediaOptions.audio === undefined) mediaOptions.audio = false;
+      if (type === 'video' && this.hasCamera && mediaOptions.video === undefined) mediaOptions.video = false;
+      await this.#getMedia(type, { ...mediaOptions, quality });
       return this.#renegotiate(type);
     }
 
-    async acceptCallInvite(inviteInput, { mediaType } = {}) {
+    async acceptCallInvite(inviteInput, { mediaType, media } = {}) {
       const invite = await normalizePairingAsync(inviteInput);
       if (!this.pc || this.pc.connectionState === 'closed') {
         return this.acceptInvite(invite, { mediaType: mediaType || invite.payload.type });
       }
+      if (this.pc.signalingState !== 'stable') throw new Error('Another negotiation is already in progress.');
       await this.pc.setRemoteDescription(invite.payload.description);
-      await this.#getMedia(mediaType || invite.payload.type || 'audio');
+      await this.#flushPendingIce();
+      const acceptedType = mediaType || invite.payload.type || 'audio';
+      if (acceptedType !== 'screen') await this.#getMedia(acceptedType, media || {});
       const answer = await this.pc.createAnswer();
       const description = await this.#gatherAndDescribe(answer);
-      const payload = this.#makePayload(mediaType || invite.payload.type || 'audio', description, {
+      const payload = this.#makePayload(acceptedType, description, {
         replyTo: invite.payload.from?.id,
         renegotiation: true
       });
@@ -507,6 +741,8 @@
     }
 
     async #renegotiate(tag = '') {
+      if (!this.pc || this.pc.connectionState === 'closed') throw new Error('No active peer connection.');
+      if (this.pc.signalingState !== 'stable') throw new Error(`Cannot renegotiate while signaling state is ${this.pc.signalingState}.`);
       const offer = await this.pc.createOffer();
       if (this.#sig.online && this.#sig.peerId) {
         await this.pc.setLocalDescription(offer);
@@ -540,35 +776,255 @@
 
     setMicEnabled(enabled) { return this.#setTrackEnabled('audio', enabled); }
     setCameraEnabled(enabled) { return this.#setTrackEnabled('video', enabled); }
+    setMicrophoneEnabled(enabled) { return this.setMicEnabled(enabled); }
 
     #setTrackEnabled(kind, enabled) {
-      const tracks = this.localStream?.getTracks().filter((t) => t.kind === kind) || [];
-      tracks.forEach((t) => { t.enabled = !!enabled; });
+      const tracks = this.localStream?.getTracks().filter((t) => t.kind === kind && t.readyState === 'live') || [];
+      tracks.forEach((track) => { track.enabled = !!enabled; });
+      this.emit(kind === 'audio' ? 'microphoneStateChange' : 'cameraStateChange', { enabled: !!enabled, available: tracks.length > 0 });
       return tracks.length > 0;
     }
 
-    async startScreenShare() {
-      if (!this.pc || this.pc.connectionState !== 'connected') throw new Error('Connect to a peer first.');
-      if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Screen capture is unavailable in this browser.');
-      this.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      for (const track of this.screenStream.getTracks()) this.pc.addTrack(track, this.screenStream);
-      this.screenStream.getVideoTracks()[0]?.addEventListener('ended', () => this.emit('screenShareEnded', {}));
-      this.emit('localStream', { stream: this.screenStream, type: 'screen' });
-      return this.#renegotiate('screen');
+    async enableMicrophone(options = {}) {
+      if (!this.pc || this.pc.connectionState === 'closed') throw new Error('Create or accept a connection before enabling the microphone.');
+      if (this.pc.signalingState !== 'stable') throw new Error('Finish the current connection negotiation before enabling the microphone.');
+      await this.#getMedia('audio', { audio: options.deviceId ? { deviceId: { exact: options.deviceId } } : true, video: false });
+      const payload = await this.#renegotiate('microphone');
+      this.emit('microphoneEnabled', { stream: this.localStream, payload });
+      return payload;
     }
 
-    stopScreenShare() {
-      if (!this.screenStream) return;
-      this.screenStream.getTracks().forEach((t) => t.stop());
-      this.screenStream = null;
-      this.emit('screenShareStopped', {});
+    async enableCamera(options = {}) {
+      if (!this.pc || this.pc.connectionState === 'closed') throw new Error('Create or accept a connection before enabling the camera.');
+      if (this.pc.signalingState !== 'stable') throw new Error('Finish the current connection negotiation before enabling the camera.');
+      const quality = QUALITY_PRESETS[options.quality || this.options.quality] || QUALITY_PRESETS.auto;
+      await this.#getMedia('video', { audio: false, video: options.deviceId ? { deviceId: { exact: options.deviceId }, width: { ideal: quality.width }, height: { ideal: quality.height } } : true, quality: options.quality });
+      const payload = await this.#renegotiate('camera');
+      this.emit('cameraEnabled', { stream: this.localStream, payload });
+      return payload;
     }
+
+    async disableMicrophone() {
+      const senders = this.pc?.getSenders().filter((sender) => sender.track?.kind === 'audio') || [];
+      for (const sender of senders) {
+        const track = sender.track;
+        await sender.replaceTrack(null);
+        const transceiver = this.pc?.getTransceivers().find((item) => item.sender === sender);
+        if (transceiver) transceiver.direction = transceiver.direction === 'sendrecv' ? 'recvonly' : 'inactive';
+        track?.stop();
+        if (track) this.localStream?.removeTrack(track);
+      }
+      if (senders.length) await this.#renegotiate('microphone-disabled');
+      this.emit('microphoneDisabled', {});
+      this.emit('mediaStateChange', this.mediaState);
+      return senders.length > 0;
+    }
+
+    async disableCamera() {
+      const senders = this.pc?.getSenders().filter((sender) => sender.track?.kind === 'video') || [];
+      for (const sender of senders) {
+        const track = sender.track;
+        await sender.replaceTrack(null);
+        const transceiver = this.pc?.getTransceivers().find((item) => item.sender === sender);
+        if (transceiver) transceiver.direction = transceiver.direction === 'sendrecv' ? 'recvonly' : 'inactive';
+        track?.stop();
+        if (track) this.localStream?.removeTrack(track);
+      }
+      if (senders.length) await this.#renegotiate('camera-disabled');
+      this.emit('cameraDisabled', {});
+      this.emit('mediaStateChange', this.mediaState);
+      return senders.length > 0;
+    }
+
+    async getDevices() {
+      if (!navigator.mediaDevices?.enumerateDevices) throw new Error('Device enumeration is not supported.');
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return {
+        microphones: devices.filter((d) => d.kind === 'audioinput').map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId })),
+        cameras: devices.filter((d) => d.kind === 'videoinput').map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId })),
+        speakers: devices.filter((d) => d.kind === 'audiooutput').map((d) => ({ deviceId: d.deviceId, label: d.label, groupId: d.groupId }))
+      };
+    }
+
+    async setMicrophoneDevice(deviceId) {
+      if (!deviceId) throw new TypeError('A microphone deviceId is required.');
+      if (!this.pc || this.pc.connectionState === 'closed') throw new Error('No active peer connection.');
+      if (this.pc.signalingState !== 'stable') throw new Error('Finish the current negotiation before changing the microphone.');
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+      const next = stream.getAudioTracks()[0];
+      if (!next) throw new Error('The selected device did not provide an audio track.');
+      this.localStream = this.localStream || new MediaStream();
+      const old = this.localStream.getAudioTracks();
+      const sender = this.pc.getSenders().find((item) => item.track?.kind === 'audio') || this.pc.getTransceivers().find((item) => !item.sender.track && item.receiver.track?.kind === 'audio')?.sender;
+      if (sender) {
+        await sender.replaceTrack(next);
+        const transceiver = this.pc.getTransceivers().find((item) => item.sender === sender);
+        if (transceiver) transceiver.direction = 'sendrecv';
+      } else this.pc.addTrack(next, this.localStream);
+      old.forEach((track) => { track.stop(); this.localStream.removeTrack(track); });
+      this.localStream.addTrack(next);
+      let negotiation = null;
+      if (!sender) negotiation = await this.#renegotiate('microphone-device');
+      this.emit('microphoneDeviceChanged', { deviceId, track: next, payload: negotiation });
+      this.emit('localStream', { stream: this.localStream, type: 'audio' });
+      return { track: next, payload: negotiation };
+    }
+
+    async setCameraDevice(deviceId, options = {}) {
+      if (!deviceId) throw new TypeError('A camera deviceId is required.');
+      if (!this.pc || this.pc.connectionState === 'closed') throw new Error('No active peer connection.');
+      if (this.pc.signalingState !== 'stable') throw new Error('Finish the current negotiation before changing the camera.');
+      const quality = QUALITY_PRESETS[options.quality || this.options.quality] || QUALITY_PRESETS.auto;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: deviceId }, width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.frameRate } } });
+      const next = stream.getVideoTracks()[0];
+      if (!next) throw new Error('The selected device did not provide a video track.');
+      this.localStream = this.localStream || new MediaStream();
+      const old = this.localStream.getVideoTracks();
+      const sender = this.pc.getSenders().find((item) => item.track?.kind === 'video') || this.pc.getTransceivers().find((item) => !item.sender.track && item.receiver.track?.kind === 'video')?.sender;
+      if (sender) {
+        await sender.replaceTrack(next);
+        const transceiver = this.pc.getTransceivers().find((item) => item.sender === sender);
+        if (transceiver) transceiver.direction = 'sendrecv';
+      } else this.pc.addTrack(next, this.localStream);
+      old.forEach((track) => { track.stop(); this.localStream.removeTrack(track); });
+      this.localStream.addTrack(next);
+      let negotiation = null;
+      if (!sender) negotiation = await this.#renegotiate('camera-device');
+      this.emit('cameraDeviceChanged', { deviceId, track: next, payload: negotiation });
+      this.emit('localStream', { stream: this.localStream, type: 'video' });
+      return { track: next, payload: negotiation };
+    }
+
+    async setAudioOutput(element, deviceId) {
+      if (!element || typeof element.setSinkId !== 'function') throw new Error('Selecting an audio output is not supported by this browser.');
+      await element.setSinkId(deviceId);
+      this.emit('audioOutputChanged', { deviceId });
+      return true;
+    }
+
+    async setVideoQuality(quality) {
+      const preset = QUALITY_PRESETS[quality];
+      if (!preset) throw new Error(`Unknown quality preset: ${quality}`);
+      this.options.quality = quality;
+      const track = this.localStream?.getVideoTracks()[0];
+      if (track) {
+        await track.applyConstraints({ width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.frameRate, max: preset.frameRate } }).catch((error) => this.emit('mediaWarning', { error: error.message }));
+      }
+      const sender = this.pc?.getSenders().find((item) => item.track?.kind === 'video');
+      if (sender?.getParameters && sender?.setParameters) {
+        const params = sender.getParameters();
+        params.encodings = params.encodings?.length ? params.encodings : [{}];
+        params.encodings[0].maxBitrate = preset.maxBitrate;
+        await sender.setParameters(params).catch((error) => this.emit('mediaWarning', { error: error.message }));
+      }
+      this.emit('qualityChanged', { quality, preset });
+      return preset;
+    }
+
+    async startScreenShare(options = {}) {
+      // Screen share is an independent media mode. It never requests microphone or camera.
+      if (!this.pc || this.pc.connectionState === 'closed') {
+        const payload = await this.createInvite({ type: 'screen', dataChannel: options.dataChannel !== false, quality: options.quality, systemAudio: options.systemAudio, fast: options.fast !== false });
+        return payload;
+      }
+      if (this.pc.signalingState !== 'stable') throw new Error('Finish the current connection negotiation before sharing your screen.');
+      const stream = await this.#getScreen(options);
+      const track = stream.getVideoTracks()[0];
+      const senders = stream.getTracks().map((screenTrack) => this.pc.addTrack(screenTrack, stream));
+      this._screenSenders = senders;
+      this._screenSender = senders[0] || null;
+      this.#sendFrame({ kind: 'vl-screen-start', streamId: stream.id, audio: stream.getAudioTracks().length > 0 });
+      const payload = await this.#renegotiate('screen-share');
+      this.emit('screenShareStarted', { stream, payload, standalone: !this.hasMicrophone && !this.hasCamera });
+      return payload;
+    }
+
+    async stopScreenShare() {
+      if (!this.screenStream) return false;
+      const stream = this.screenStream;
+      const senders = this._screenSenders?.length ? this._screenSenders : (this.pc?.getSenders().filter((item) => item.track && stream.getTracks().includes(item.track)) || []);
+      for (const sender of senders) {
+        await sender.replaceTrack(null).catch(() => {});
+        const transceiver = this.pc?.getTransceivers().find((item) => item.sender === sender);
+        if (transceiver && transceiver.direction === 'sendrecv') transceiver.direction = 'recvonly';
+        else if (transceiver && transceiver.direction === 'sendonly') transceiver.direction = 'inactive';
+      }
+      this.screenStream = null;
+      stream.getTracks().forEach((track) => track.stop());
+      this._screenSender = null;
+      this._screenSenders = [];
+      this.#sendFrame({ kind: 'vl-screen-stop', streamId: stream.id });
+      let negotiation = null;
+      if (this.pc && this.pc.connectionState !== 'closed' && senders.length) negotiation = await this.#renegotiate('screen-share-stop').catch((error) => { this.emit('negotiationError', { error }); return null; });
+      this.emit('screenShareStopped', { streamId: stream.id, payload: negotiation });
+      this.emit('mediaStateChange', this.mediaState);
+      return negotiation || true;
+    }
+
+    async waitForConnection(timeout = this.options.connectionTimeout) {
+      if (!this.pc) throw new Error('No peer connection has been created.');
+      if (this.pc.connectionState === 'connected') return true;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Connection timed out. Check the pairing code, network, and TURN configuration.')); }, timeout);
+        const onChange = () => {
+          if (this.pc?.connectionState === 'connected') { cleanup(); resolve(true); }
+          else if (['failed', 'closed'].includes(this.pc?.connectionState)) { cleanup(); reject(new Error(`Connection ${this.pc?.connectionState || 'closed'}.`)); }
+        };
+        const cleanup = () => { clearTimeout(timer); this.pc?.removeEventListener('connectionstatechange', onChange); };
+        this.pc.addEventListener('connectionstatechange', onChange);
+        onChange();
+      });
+    }
+
+    async getConnectionStats() {
+      if (!this.pc) throw new Error('No peer connection is available.');
+      const report = await this.pc.getStats();
+      const result = { rtt: null, bitrate: null, packetLoss: null, jitter: null, framesPerSecond: null, resolution: null, connectionType: null, bytesSent: 0, bytesReceived: 0, quality: 'unknown' };
+      let sent = 0;
+      let received = 0;
+      for (const stat of report.values()) {
+        if (stat.type === 'candidate-pair' && (stat.selected || (stat.nominated && stat.state === 'succeeded'))) {
+          result.rtt = stat.currentRoundTripTime != null ? Math.round(stat.currentRoundTripTime * 1000) : null;
+          const local = report.get(stat.localCandidateId);
+          result.connectionType = local?.candidateType || null;
+        }
+        if (stat.type === 'inbound-rtp' && !stat.isRemote) {
+          received += stat.bytesReceived || 0;
+          result.packetLoss = stat.packetsLost != null && stat.packetsReceived != null ? Math.max(0, stat.packetsLost) / Math.max(1, stat.packetsLost + stat.packetsReceived) : result.packetLoss;
+          result.jitter = stat.jitter != null ? Math.round(stat.jitter * 1000) : result.jitter;
+          result.framesPerSecond = stat.framesPerSecond ?? result.framesPerSecond;
+          if (stat.frameWidth && stat.frameHeight) result.resolution = `${stat.frameWidth}x${stat.frameHeight}`;
+        }
+        if (stat.type === 'outbound-rtp' && !stat.isRemote) sent += stat.bytesSent || 0;
+      }
+      const now = Date.now();
+      if (this.#lastStatsSample) {
+        const elapsed = Math.max(0.001, (now - this.#lastStatsSample.time) / 1000);
+        result.bitrate = Math.max(0, Math.round(((sent - this.#lastStatsSample.sent) * 8) / elapsed));
+      }
+      this.#lastStatsSample = { time: now, sent };
+      result.bytesSent = sent;
+      result.bytesReceived = received;
+      if (result.rtt != null || result.packetLoss != null) {
+        const loss = result.packetLoss ?? 0;
+        result.quality = (result.rtt <= 150 && loss <= 0.02) ? 'good' : (result.rtt <= 350 && loss <= 0.08) ? 'fair' : 'poor';
+      }
+      this.emit('connectionStats', result);
+      return result;
+    }
+
+    #startStats() {
+      if (this.#statsTimer || !this.options.statsInterval) return;
+      this.#statsTimer = setInterval(() => this.getConnectionStats().catch((error) => this.emit('statsError', { error })), this.options.statsInterval);
+    }
+
+    #stopStats() { if (this.#statsTimer) { clearInterval(this.#statsTimer); this.#statsTimer = null; } }
 
     setRemoteAudioElement(element) {
       if (!element) throw new TypeError('An audio element is required.');
       element.autoplay = true;
       element.playsInline = true;
-      element.srcObject = this.remoteStream;
+      element.srcObject = this.remoteAudioStream.getAudioTracks().length ? this.remoteAudioStream : this.remoteStream;
       return element.play?.().catch(() => {});
     }
 
@@ -576,19 +1032,31 @@
       if (!element) throw new TypeError('A video element is required.');
       element.autoplay = true;
       element.playsInline = true;
-      element.srcObject = this.remoteStream;
+      element.srcObject = this.remoteVideoStream;
+      return element.play?.().catch(() => {});
+    }
+
+    setRemoteScreenElement(element) {
+      if (!element) throw new TypeError('A screen video element is required.');
+      element.autoplay = true;
+      element.playsInline = true;
+      element.muted = true;
+      element.srcObject = this.remoteScreenStream;
       return element.play?.().catch(() => {});
     }
 
     /* ---------------- data channel protocol ---------------- */
 
     #sendFrame(obj) {
-      this.#enqueueRaw(JSON.stringify(obj));
+      const pending = this.#enqueueRaw(JSON.stringify(obj));
+      pending.catch((error) => this.emit('sendError', { error }));
+      return pending;
     }
 
     #enqueueRaw(data) {
-      return new Promise((resolve) => {
-        this.#sendQueue.push({ data, resolve });
+      if (this.#sendQueue.length > 10000) return Promise.reject(new Error('Send queue is full. Wait for the connection to recover.'));
+      return new Promise((resolve, reject) => {
+        this.#sendQueue.push({ data, resolve, reject });
         this.#flushQueue();
       });
     }
@@ -601,8 +1069,11 @@
         if (ch.bufferedAmount > this.options.sendBufferLimit) return;
         try {
           ch.send(item.data);
-        } catch {
-          return;
+        } catch (error) {
+          item.reject?.(error);
+          this.#sendQueue.shift();
+          this.emit('sendError', { error });
+          continue;
         }
         this.#sendQueue.shift();
         item.resolve?.();
@@ -660,6 +1131,29 @@
           this.emit('peerTyping', { until: Date.now() + 2500 });
           return;
         }
+        case 'vl-screen-start': {
+          if (msg.streamId) {
+            this.#remoteScreenStreamIds.add(msg.streamId);
+            const stream = this.remoteStream.getTracks().length ? null : null;
+            // Track streams may arrive before the metadata frame; classify any matching stream now.
+            for (const track of this.pc?.getReceivers().map((receiver) => receiver.track).filter(Boolean) || []) {
+              if (track.kind === 'video' && this.#remoteTrackStreams.get(track.id) === msg.streamId) {
+                if (!this.remoteScreenStream.getTracks().some((item) => item.id === track.id)) this.remoteScreenStream.addTrack(track);
+                if (this.remoteVideoStream.getTracks().some((item) => item.id === track.id)) this.remoteVideoStream.removeTrack(track);
+              }
+            }
+          }
+          this.emit('remoteScreenShareStarted', { streamId: msg.streamId, audio: !!msg.audio });
+          return;
+        }
+        case 'vl-screen-stop': {
+          if (msg.streamId) this.#remoteScreenStreamIds.delete(msg.streamId);
+          for (const track of this.remoteScreenStream.getTracks()) {
+            try { this.remoteScreenStream.removeTrack(track); } catch {}
+          }
+          this.emit('remoteScreenShareStopped', { streamId: msg.streamId });
+          return;
+        }
         case 'vl-ping': {
           this.#sendFrame({ kind: 'vl-pong', ts: msg.ts });
           return;
@@ -671,13 +1165,15 @@
         }
         case 'vl-file': {
           if (msg.t === 'meta') {
-            if (!msg.info?.fid || !Number.isFinite(msg.info.size)) return;
+            if (!msg.info?.fid || !Number.isFinite(msg.info.size) || msg.info.size < 0 || msg.info.size > this.options.maxFileSize) { this.emit('fileError', { fid: msg.info?.fid, error: 'Invalid or oversized incoming file.' }); return; }
+            if (this.#incoming.size >= this.options.maxIncomingTransfers) { this.#sendFrame({ kind: 'vl-file', t: 'cancel', fid: msg.info.fid }); this.emit('fileError', { fid: msg.info.fid, error: 'Too many simultaneous incoming transfers.' }); return; }
             this.#incoming.set(msg.info.fid, { meta: msg.info, chunks: [], received: 0, startedAt: performance.now() });
             this.emit('fileOffered', { fid: msg.info.fid, meta: msg.info });
           } else if (msg.t === 'done') {
             const state = this.#incoming.get(msg.fid);
             if (!state) return;
             this.#incoming.delete(msg.fid);
+            if (state.received !== state.meta.size) { this.emit('fileError', { fid: msg.fid, error: 'File transfer ended before all bytes arrived.' }); return; }
             const blob = new Blob(state.chunks, { type: state.meta.mime || 'application/octet-stream' });
             this.emit('fileReceived', { fid: msg.fid, blob, url: URL.createObjectURL(blob), ...state.meta, sender: this.peerProfile });
           } else if (msg.t === 'cancel') {
@@ -708,7 +1204,8 @@
       const payload = view.subarray(1 + idLen);
       const state = this.#incoming.get(fid);
       if (!state) return;
-      state.chunks.push(payload);
+      if (state.received + payload.length > state.meta.size) { this.#incoming.delete(fid); this.emit('fileError', { fid, error: 'Incoming file size does not match its metadata.' }); return; }
+      state.chunks.push(payload.slice());
       state.received += payload.length;
       const elapsed = (performance.now() - state.startedAt) / 1000;
       this.emit('fileProgress', {
@@ -727,28 +1224,31 @@
     sendMessage(text) {
       if (typeof text !== 'string' || !text.trim()) throw new Error('Message cannot be empty.');
       if (text.length > this.options.maxMessageLength) throw new Error('Message is too long.');
-      if (!this.channel || this.channel.readyState !== 'open') {
-        throw new Error('P2P chat is not connected. Establish a pairing connection first.');
-      }
-      const base = {
-        kind: 'vl-msg',
-        id: makeId('MSG', 6),
-        cid: makeId('CID', 6),
-        from: this.identity,
-        ts: Date.now()
-      };
+      if (!this.channel || this.channel.readyState !== 'open') throw new Error('P2P chat is not connected. Establish a pairing connection first.');
+      const base = { kind: 'vl-msg', id: makeId('MSG', 6), cid: makeId('CID', 6), from: this.identity, ts: Date.now() };
       const keyPromise = this.#cryptoKeyPromise;
-      if (keyPromise) {
-        keyPromise
-          .then((key) => encryptJson(key, { text: text.trim() }))
-          .then((sec) => this.#sendFrame({ ...base, sec }))
-          .catch((error) => this.emit('securityError', { error }));
-      } else {
-        this.#sendFrame({ ...base, text: text.trim() });
-      }
-      const message = { id: base.id, cid: base.cid, text: text.trim(), timestamp: base.ts, encrypted: !!keyPromise };
-      this.emit('messageSent', message);
-      return message.cid;
+      const task = (async () => {
+        let frame;
+        if (keyPromise) {
+          const sec = await encryptJson(await keyPromise, { text: text.trim() });
+          frame = { ...base, sec };
+        } else frame = { ...base, text: text.trim() };
+        await this.#enqueueRaw(JSON.stringify(frame));
+        const message = { id: base.id, cid: base.cid, text: text.trim(), timestamp: base.ts, encrypted: !!keyPromise };
+        this.emit('messageSent', message);
+        return base.cid;
+      })();
+      this.#messageSends.set(base.cid, task);
+      task.catch((error) => this.emit(keyPromise ? 'securityError' : 'sendError', { cid: base.cid, error }));
+      task.finally(() => this.#messageSends.delete(base.cid)).catch(() => {});
+      return base.cid;
+    }
+
+    async sendMessageAsync(text) {
+      const cid = this.sendMessage(text);
+      const task = this.#messageSends.get(cid);
+      if (task) await task;
+      return cid;
     }
 
     sendText(text) { return this.sendMessage(text); }
@@ -783,7 +1283,8 @@
     /* ---------------- file & image transfer ---------------- */
 
     async sendFile(file, meta = {}) {
-      if (!file) throw new TypeError('A File or Blob is required.');
+      if (!file || typeof file.slice !== 'function' || !Number.isFinite(file.size)) throw new TypeError('A File or Blob is required.');
+      if (file.size > this.options.maxFileSize) throw new Error(`File exceeds the configured limit of ${this.options.maxFileSize} bytes.`);
       if (!this.channel || this.channel.readyState !== 'open') {
         throw new Error('P2P connection is not open. Pair first.');
       }
@@ -928,17 +1429,24 @@
       this.emit('roomLeft', { code: room });
     }
 
-    async callUser(userOrId, { type = 'audio' } = {}) {
+    async callUser(userOrId, { type = 'audio', media, quality, systemAudio = false } = {}) {
       if (!this.#sig.online) throw new Error('Signaling is offline.');
       const to = typeof userOrId === 'string' ? userOrId : userOrId?.id;
       if (!to) throw new Error('Target user is required.');
-      if (!['chat', 'audio', 'video'].includes(type)) throw new Error('type must be chat, audio, or video.');
+      if (!['chat', 'audio', 'video', 'screen', 'video-only', 'audio-only'].includes(type)) throw new Error('Unsupported connection type.');
+      if (type === 'video-only') { type = 'video'; media = { ...(media || {}), audio: false }; }
+      if (type === 'audio-only') { type = 'audio'; media = { ...(media || {}), video: false }; }
       this.#sig.peerId = to;
       this.role = 'offerer';
       this.pendingMediaType = type;
       const pc = this.#createPeer();
       this.#attachChannel(pc.createDataChannel(this.options.dataChannelLabel, { ordered: true }));
-      await this.#getMedia(type);
+      if (type === 'screen') {
+        const screen = await this.#getScreen({ quality, systemAudio });
+        this._screenSenders = screen.getTracks().map((track) => pc.addTrack(track, screen));
+        this._screenSender = this._screenSenders[0] || null;
+        this.#sendFrame({ kind: 'vl-screen-start', streamId: screen.id, audio: !!screen.getAudioTracks().length });
+      } else await this.#getMedia(type, { ...(media || {}), quality });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer); // trickle ICE via signaling
       const payload = this.#makePayload(type, { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
@@ -948,19 +1456,19 @@
       return payload;
     }
 
-    async acceptIncomingCall({ mediaType } = {}) {
+    async acceptIncomingCall({ mediaType, media } = {}) {
       const pending = this.#sig.pendingIncoming;
       if (!pending) throw new Error('No incoming call to accept.');
       this.#sig.pendingIncoming = null;
       this.#sig.peerId = pending.from;
       const type = mediaType || pending.payload?.payload?.type || 'audio';
-      if (!['chat', 'audio', 'video'].includes(type)) throw new Error('Unsupported media type.');
+      if (!['chat', 'audio', 'video', 'screen'].includes(type)) throw new Error('Unsupported media type.');
       const pc = this.#createPeer();
       this.role = 'answerer';
       this.pendingMediaType = type;
       await pc.setRemoteDescription(pending.payload.payload.description);
       await this.#flushPendingIce();
-      await this.#getMedia(type);
+      if (type !== 'screen') await this.#getMedia(type, media || {});
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       const payload = this.#makePayload(type, { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, { replyTo: pending.from });
@@ -981,11 +1489,21 @@
 
     async #sigPost(action, body = {}) {
       if (!this.#sig.url) throw new Error('Signaling URL is not configured.');
-      const res = await fetch(this.#sig.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, id: this.user.id, ...body })
-      });
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeout = setTimeout(() => controller?.abort(), this.options.signalingTimeout || 15000);
+      let res;
+      try {
+        res = await fetch(this.#sig.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: this.options.signalingCredentials || 'same-origin',
+          signal: controller?.signal,
+          body: JSON.stringify({ action, id: this.user.id, ...body })
+        });
+      } catch (error) {
+        if (error?.name === 'AbortError') throw new Error(`Signaling request timed out (${action}).`);
+        throw error;
+      } finally { clearTimeout(timeout); }
       if (!res.ok) throw new Error(`Signaling HTTP ${res.status}`);
       return res.json();
     }
@@ -1089,18 +1607,58 @@
       }
     }
 
+    /* ---------------- diagnostics / helpers ---------------- */
+
+    async testMediaPermissions() {
+      const result = { secureContext: isSecureMediaContext(), mediaDevices: !!navigator.mediaDevices,
+        getUserMedia: !!navigator.mediaDevices?.getUserMedia, getDisplayMedia: !!navigator.mediaDevices?.getDisplayMedia,
+        microphone: 'unknown', camera: 'unknown', screen: 'requires-user-action' };
+      if (navigator.permissions?.query) {
+        for (const kind of ['microphone', 'camera']) {
+          try { result[kind] = (await navigator.permissions.query({ name: kind })).state; } catch {}
+        }
+      }
+      this.emit('mediaCapabilities', result);
+      return result;
+    }
+
+    async getNetworkInformation() {
+      const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      return { online: navigator.onLine, effectiveType: connection?.effectiveType || null,
+        downlink: connection?.downlink ?? null, rtt: connection?.rtt ?? null, saveData: !!connection?.saveData,
+        peerConnection: this.pc?.connectionState || 'new', ice: this.pc?.iceConnectionState || 'new', latency: this.lastLatency };
+    }
+
+    async waitForDataChannel(timeout = 15000) {
+      if (this.channel?.readyState === 'open') return this.channel;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { cleanup(); reject(new Error('Timed out waiting for the data channel.')); }, timeout);
+        const cleanup = () => { clearTimeout(timer); offOpen(); offClose(); };
+        const offOpen = this.on('chatReady', ({ channel }) => { cleanup(); resolve(channel); });
+        const offClose = this.on('chatClosed', () => { cleanup(); reject(new Error('Data channel closed before opening.')); });
+      });
+    }
+
     /* ---------------- hangup / destroy ---------------- */
 
     async hangup() {
       if (this.#sig.online && this.#sig.peerId) {
         await this.#sigSend({ to: this.#sig.peerId, kind: 'hangup', data: {} }).catch(() => {});
       }
-      this.localStream?.getTracks().forEach((track) => track.stop());
+      const local = this.localStream;
+      const screen = this.screenStream;
       this.localStream = null;
-      this.screenStream?.getTracks().forEach((track) => track.stop());
       this.screenStream = null;
+      local?.getTracks().forEach((track) => track.stop());
+      screen?.getTracks().forEach((track) => track.stop());
+      this._screenSender = null;
+      this._screenSenders = [];
       this.#disposePeer();
       this.remoteStream = new MediaStream();
+      this.remoteVideoStream = new MediaStream();
+      this.remoteScreenStream = new MediaStream();
+      this.remoteAudioStream = new MediaStream();
+      this.#remoteScreenStreamIds.clear();
       this.role = null;
       this.pendingInvite = null;
       this.#sig.peerId = null;
@@ -1123,6 +1681,7 @@
       return { id: userId || makeId('VX', 6), username: username || 'Guest' };
     }
     static get version() { return VERSION; }
+    static get qualityPresets() { return { ...QUALITY_PRESETS }; }
   }
 
   VoxLink.VoxLink = VoxLink;
