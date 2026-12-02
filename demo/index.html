@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>VoxLink.js — دمو ارتباط P2P</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--line:#26364f;--muted:#9aabc2;--green:#22c55e}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at top,#182b42,var(--bg) 55%);color:#edf4ff;font:15px system-ui,Tahoma,sans-serif}
+    main{max-width:980px;margin:32px auto;padding:16px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+    h1{font-size:28px;margin:0}.sub{color:var(--muted);margin-top:6px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:22px}
+    section{background:#121d30e8;border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 16px 45px #0003}
+    h2{font-size:18px;margin:0 0 14px}label{display:block;color:var(--muted);font-size:13px;margin:12px 0 6px}
+    input,textarea,select{width:100%;background:#0b1424;border:1px solid var(--line);color:#fff;border-radius:10px;padding:11px;font:inherit}
+    textarea{min-height:112px;resize:vertical;direction:ltr;text-align:left;font:12px ui-monospace,monospace}
+    button{border:0;border-radius:10px;background:var(--green);color:#05210e;font-weight:700;padding:11px 14px;cursor:pointer;font:inherit}
+    button.secondary{background:#26364f;color:#edf4ff}button:disabled{opacity:.45;cursor:not-allowed}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    .status{padding:10px 12px;border-radius:10px;background:#0b1424;color:var(--muted);font-size:13px;margin-top:12px}
+    .status.ok{color:#86efac}.status.bad{color:#fca5a5}.messages{height:210px;overflow:auto;background:#0b1424;border:1px solid var(--line);border-radius:12px;padding:10px}
+    .msg{margin:8px 0;padding:8px 10px;border-radius:10px;background:#1c2b42;max-width:90%;overflow-wrap:anywhere}.msg.me{margin-right:auto;background:#14532d}
+    .msg small{display:block;color:#a7b8cf;font-size:10px;margin-top:4px}.inline{display:flex;gap:8px}.inline input{flex:1}
+    #qr{background:white;border-radius:10px;padding:10px;display:inline-block;margin-top:10px;min-height:10px}
+    video{width:100%;background:#050a12;border-radius:12px;min-height:100px;max-height:220px;object-fit:cover}
+    .hint{font-size:12px;color:var(--muted);line-height:1.8}.pill{font-size:12px;color:#bbf7d0;background:#14532d;padding:5px 9px;border-radius:99px}
+  </style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div><h1>VoxLink.js</h1><div class="sub">دموی چت و تماس مستقیم P2P — بدون بک‌اند سایت</div></div>
+    <span class="pill">v0.1.0 · Manual Pairing</span>
+  </div>
+  <div class="grid">
+    <section>
+      <h2>۱. هویت کاربر</h2>
+      <label>نام نمایشی</label><input id="username" value="کاربر آزمایشی">
+      <div class="status" id="identity">در حال ساخت شناسه...</div>
+      <div class="hint">شناسه در همین مرورگر ذخیره می‌شود. این شناسه به‌تنهایی امکان پیدا کردن کاربران دیگر را نمی‌دهد.</div>
+    </section>
+    <section>
+      <h2>۲. ساخت دعوت‌نامه</h2>
+      <label>نوع اتصال</label>
+      <select id="inviteType"><option value="chat">چت متنی</option><option value="audio">تماس صوتی</option><option value="video">تماس تصویری</option></select>
+      <div class="actions"><button id="createInvite">ساخت کد اتصال</button></div>
+      <label>کد Offer — برای کاربر دوم بفرستید</label>
+      <textarea id="offer" placeholder="کد اتصال اینجا قرار می‌گیرد"></textarea>
+      <div class="actions"><button class="secondary" id="copyOffer">کپی کد</button><button class="secondary" id="showQR">ساخت QR</button></div>
+      <div id="qr"></div>
+      <label>کد Answer برگشتی از کاربر دوم</label>
+      <textarea id="answerInput" placeholder="کد Answer را اینجا وارد کنید"></textarea>
+      <div class="actions"><button id="applyAnswer">تکمیل اتصال</button></div>
+    </section>
+    <section>
+      <h2>۳. پیوستن به دعوت‌نامه</h2>
+      <label>کد Offer دریافتی</label>
+      <textarea id="incomingOffer" placeholder="کد Offer را اینجا جای‌گذاری کنید"></textarea>
+      <label>نوع رسانه</label>
+      <select id="acceptType"><option value="same">مطابق دعوت‌نامه</option><option value="chat">چت متنی</option><option value="audio">صوتی</option><option value="video">تصویری</option></select>
+      <div class="actions"><button id="acceptInvite">ساخت Answer</button></div>
+      <label>کد Answer — برای میزبان بفرستید</label>
+      <textarea id="answer" placeholder="کد Answer اینجا قرار می‌گیرد"></textarea>
+      <div class="actions"><button class="secondary" id="copyAnswer">کپی Answer</button></div>
+      <div class="hint">هر دو نفر باید کدهای Offer و Answer را از طریق پیام‌رسان یا QR مبادله کنند. در این نسخه QR تولید می‌شود؛ اسکن QR به‌صورت دستی باید از دوربین/برنامه اسکنر انجام شود.</div>
+    </section>
+    <section>
+      <h2>۴. چت P2P</h2>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <div class="inline" style="margin-top:10px"><input id="message" placeholder="پیام بنویسید..."><button id="send">ارسال</button></div>
+      <div class="status" id="chatStatus">ابتدا اتصال P2P را برقرار کنید.</div>
+    </section>
+    <section>
+      <h2>۵. رسانه و وضعیت شبکه</h2>
+      <label>صدای دریافتی</label><audio id="remoteAudio" autoplay playsinline controls></audio>
+      <label>تصویر دریافتی</label><video id="remoteVideo" autoplay playsinline controls></video>
+      <div class="status" id="connection">وضعیت اتصال: new</div>
+      <div class="actions"><button class="secondary" id="callAudio">شروع تماس صوتی</button><button class="secondary" id="callVideo">شروع تماس تصویری</button><button class="secondary" id="hangup">قطع ارتباط</button></div>
+      <div class="hint">تماس بعد از چت، یک Offer جدید برای مذاکره مجدد می‌سازد؛ کد آن باید دوباره به طرف مقابل برسد و Answer جدید دریافت شود.</div>
+    </section>
+  </div>
+  <p class="hint">نکته: این دمو برای آزمایش دو مرورگر/دو دستگاه است. برای میکروفون و دوربین HTTPS یا localhost لازم است. STUN تضمین عبور از همه NATها را نمی‌دهد؛ در شبکه‌های محدود باید TURN تنظیم شود.</p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module" src="./demo.js"></script>
+</body>
+</html>

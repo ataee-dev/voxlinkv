@@ -1,0 +1,14 @@
+{
+  "name": "voxlink",
+  "version": "0.1.0",
+  "description": "Dependency-free WebRTC P2P communication library with manual pairing",
+  "type": "module",
+  "main": "./src/voxlink.js",
+  "exports": {
+    ".": "./src/voxlink.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
