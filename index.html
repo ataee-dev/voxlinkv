@@ -2,7 +2,7 @@
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#138a58"><title>VoxLink 2.3.0 — ارتباط همتابه‌همتا</title>
+<meta name="theme-color" content="#138a58"><title>VoxLink 2.3.1 — ارتباط همتابه‌همتا</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -33,7 +33,12 @@
 <section class="card"><div class="head">رویدادهای سیستم <button class="btn outline" id="clearEvents" style="padding:5px 8px">پاک‌کردن</button></div><div class="body"><div class="events" id="eventList"><div class="event">کتابخانه آماده راه‌اندازی است.</div></div></div></section>
 <section class="card"><div class="head">تنظیمات شبکه و Metered TURN <span class="muted">P2P اولویت دارد</span></div><div class="body">
 <div class="notice">VoxLink از حالت ICE <b>all</b> استفاده می‌کند: مسیر مستقیم P2P و مسیر TURN هر دو بررسی می‌شوند. وقتی مسیر مستقیم قابل استفاده باشد، رسانه از TURN عبور نمی‌کند؛ TURN فقط مسیر جایگزین است.</div>
-<div class="field"><label for="meteredDomain">دامنه برنامه Metered (از Developers)</label><input id="meteredDomain" class="input" dir="ltr" placeholder="yourapp.metered.live" autocomplete="url"></div>
+<div class="notice warn">اتصال مستقیم با Username/Password اینجا پشتیبانی می‌شود. رمز در فایل‌های سایت قرار نمی‌گیرد؛ فقط در حافظه محلی همین مرورگر ذخیره می‌شود. چون سایت استاتیک است، هر دستگاه باید جداگانه تنظیم شود.</div>
+<div class="field"><label for="turnUsername">TURN Username</label><input id="turnUsername" class="input" dir="ltr" autocomplete="username" value="9bd02e7a684e62be41a9c878"></div>
+<div class="field"><label for="turnPassword">TURN Password</label><input id="turnPassword" class="input" dir="ltr" type="password" autocomplete="current-password" placeholder="رمز TURN را وارد کن"></div>
+<div class="row"><button class="btn primary" id="saveTurnCredentials">ذخیره و فعال‌سازی TURN</button><button class="btn outline" id="clearTurnCredentials">پاک‌کردن اعتبارنامه</button></div>
+<div class="divider"></div>
+<div class="field"><label for="meteredDomain">دامنه برنامه Metered (اختیاری؛ فقط برای API)</label><input id="meteredDomain" class="input" dir="ltr" placeholder="yourapp.metered.live" autocomplete="url"></div>
 <div class="field"><label for="meteredApiKey">Credential API Key (نه Secret Key اصلی)</label><input id="meteredApiKey" class="input" dir="ltr" type="password" placeholder="کلید اختصاصی همین TURN Credential" autocomplete="off"></div>
 <div class="field"><label for="meteredRegion">منطقه (اختیاری)</label><select id="meteredRegion" class="select"><option value="">Workspace default / Global automatic</option><option value="europe">Europe</option><option value="germany">Germany</option><option value="global">Global</option><option value="middle_east">Middle East</option></select></div>
 <div class="row"><button class="btn primary" id="fetchTurn">دریافت و آزمایش تنظیمات Metered</button><button class="btn soft" id="saveMetered">ذخیره تنظیمات</button></div>
@@ -42,9 +47,9 @@
 <div class="stats" style="margin-top:12px"><div class="stat"><span>مسیر منتخب</span><strong id="routeType">—</strong></div><div class="stat"><span>انتقال</span><strong id="routeProtocol">—</strong></div><div class="stat"><span>سهمیه TURN</span><strong id="turnUsageState">فقط در Relay</strong></div></div>
 <p class="muted" style="line-height:2;margin-bottom:0">API Key اختصاصی Credential را وارد کن؛ Secret Key حساب Metered را هرگز وارد نکن. این تنظیمات در همین مرورگر ذخیره می‌شوند. برای اتصال موفق، هر دو دستگاه باید تنظیمات TURN معتبر داشته باشند. در مسیر مستقیم P2P، ترافیک رسانه‌ای از TURN عبور نمی‌کند و مصرف Relay برای آن تماس ایجاد نمی‌شود. در حالت Relay، ترافیک عبوری از TURN از سهمیه کم می‌کند.</p>
 </div></section><section class="card"><div class="head">راهنمای راه‌اندازی</div><div class="body muted" style="line-height:2.1">۱. این پوشه را روی HTTPS یا localhost اجرا کنید.<br>۲. همین صفحه را روی دو دستگاه باز کنید.<br>۳. دستگاه اول کد دعوت را بسازد و ارسال کند.<br>۴. دستگاه دوم دعوت را بپذیرد و پاسخ را برگرداند.<br>۵. دستگاه اول پاسخ را اعمال کند.<br><br><b>نکته مهم:</b> ICE به‌صورت all تنظیم شده است: ارتباط مستقیم P2P در اولویت عملی انتخاب مسیر است و TURN در صورت نیاز fallback خواهد بود. در این نسخه کدها دستی ردوبدل می‌شوند و برای این روش سرور Signaling لازم نیست. هر دو طرف باید ICE/TURN مناسب داشته باشند.</div></section>
-</aside></div><div class="foot">VoxLink 2.3.0 · Reserved media channels · WebRTC P2P</div>
+</aside></div><div class="foot">VoxLink 2.3.1 · Reserved media channels · WebRTC P2P</div>
 </main>
-<script src="./VoxLink-2.3.0.js"></script>
+<script src="./VoxLink-2.3.1.js"></script>
 <script>
 (()=>{'use strict';const $=id=>document.getElementById(id);let vox=null,selectedMode='chat';
 function log(text,type='ok'){const e=document.createElement('div');e.className='event';e.textContent=new Date().toLocaleTimeString('fa-IR')+' — '+text;if(type==='error')e.style.color='#c44';if(type==='warn')e.style.color='#a76c19';$('eventList').prepend(e);while($('eventList').children.length>45)$('eventList').lastElementChild.remove()}
@@ -55,11 +60,23 @@ function setVideo(el,ph,stream){const live=stream&&stream.getVideoTracks().some(
 function renderLocal(){if(!vox)return;const s=vox.mediaState;setVideo($('localCameraVideo'),$('localCameraPlaceholder'),vox.localStream);setVideo($('localScreenVideo'),$('localScreenPlaceholder'),vox.screenStream);$('mediaStateText').textContent=[s.microphone?'میکروفون روشن':'',s.camera?'دوربین روشن':'',s.screen?'اشتراک صفحه فعال':''].filter(Boolean).join(' · ')||'رسانه غیرفعال';$('micBtn').textContent=s.microphone?'خاموش‌کردن میکروفون':'فعال‌سازی میکروفون';$('cameraBtn').textContent=s.camera?'خاموش‌کردن دوربین':'فعال‌سازی دوربین';$('stopScreenBtn').disabled=!s.screen}
 function renderRemote(){if(!vox)return;const screen=vox.getRemoteScreenStream(),camera=vox.getRemoteVideoStream();setVideo($('remoteCameraVideo'),$('remoteCameraPlaceholder'),camera);setVideo($('remoteScreenVideo'),$('remoteScreenPlaceholder'),screen);$('remoteAudio').srcObject=vox.getRemoteAudioStream();$('remoteAudio').play?.().catch(()=>{})}
 async function loadIceConfiguration(){
-  const manualRaw=localStorage.getItem('voxlink.iceServers.v230');
+  const manualRaw=localStorage.getItem('voxlink.iceServers.v231');
   if(manualRaw){const parsed=JSON.parse(manualRaw);if(!Array.isArray(parsed)||!parsed.length)throw Error('فهرست ICE دستی معتبر نیست');return {iceServers:parsed,source:'تنظیم دستی'};}
-  const domain=localStorage.getItem('voxlink.metered.domain.v230')||'';
-  const apiKey=localStorage.getItem('voxlink.metered.key.v230')||'';
-  const region=localStorage.getItem('voxlink.metered.region.v230')||'';
+  const turnUser=localStorage.getItem('voxlink.turn.username.v231')||'';
+  const turnPass=localStorage.getItem('voxlink.turn.password.v231')||'';
+  if(turnUser && turnPass){
+    const servers=[
+      {urls:'stun:stun.relay.metered.ca:80'},
+      {urls:'turn:global.relay.metered.ca:80',username:turnUser,credential:turnPass},
+      {urls:'turn:global.relay.metered.ca:80?transport=tcp',username:turnUser,credential:turnPass},
+      {urls:'turn:global.relay.metered.ca:443',username:turnUser,credential:turnPass},
+      {urls:'turns:global.relay.metered.ca:443?transport=tcp',username:turnUser,credential:turnPass}
+    ];
+    return {iceServers:servers,source:'Metered TURN (Username/Password)'};
+  }
+  const domain=localStorage.getItem('voxlink.metered.domain.v231')||'';
+  const apiKey=localStorage.getItem('voxlink.metered.key.v231')||'';
+  const region=localStorage.getItem('voxlink.metered.region.v231')||'';
   if(domain&&apiKey){
     const clean=domain.trim().replace(/^https?:\/\//i,'').replace(/\/$/,'');
     if(!/^[a-z0-9.-]+\.metered\.live$/i.test(clean))throw Error('دامنه باید مانند yourapp.metered.live باشد.');
@@ -68,14 +85,14 @@ async function loadIceConfiguration(){
     if(!response.ok)throw Error(`Metered API خطای HTTP ${response.status} برگرداند. دامنه و Credential API Key را بررسی کن.`);
     const servers=await response.json();
     if(!Array.isArray(servers)||!servers.some(x=>String(x.urls||'').startsWith('turn:')||String(x.urls||'').startsWith('turns:')))throw Error('پاسخ Metered شامل TURN Server معتبر نیست.');
-    localStorage.setItem('voxlink.metered.cachedIce.v230',JSON.stringify(servers));
+    localStorage.setItem('voxlink.metered.cachedIce.v231',JSON.stringify(servers));
     return {iceServers:servers,source:'Metered TURN'};
   }
-  const cached=localStorage.getItem('voxlink.metered.cachedIce.v230');
+  const cached=localStorage.getItem('voxlink.metered.cachedIce.v231');
   if(cached){const servers=JSON.parse(cached);if(Array.isArray(servers)&&servers.length)return {iceServers:servers,source:'Metered cache'};}
   return {iceServers:undefined,source:'STUN پیش‌فرض'};
 }
-async function init(){if(!window.VoxLink){notice('فایل VoxLink-2.3.0.js کنار index.html پیدا نشد.','error');return}try{
+async function init(){if(!window.VoxLink){notice('فایل VoxLink-2.3.1.js کنار index.html پیدا نشد.','error');return}try{
   const cfg=await loadIceConfiguration();
   vox=new VoxLink({username:$('username').value,quality:$('quality').value,storage:true,media:{allowReceiveOnly:true},iceServers:cfg.iceServers,iceTransportPolicy:'all',iceGatheringTimeout:45000});
   bind(vox);log('VoxLink '+VoxLink.version+' آماده شد · مسیر شبکه: '+cfg.source);$('routeType').textContent='در انتظار اتصال';$('turnUsageState').textContent='P2P اولویت';
@@ -98,12 +115,15 @@ $('hangupBtn').addEventListener('click',async()=>{try{if(vox)await vox.hangup()}
 $('chatForm').addEventListener('submit',e=>{e.preventDefault();try{const text=$('chatInput').value.trim();if(!text)return;if(!vox?.isConnected)throw Error('ابتدا اتصال را برقرار کنید');vox.sendMessage(text);bubble(text,'mine');$('chatInput').value=''}catch(err){log(err.message,'error')}});
 function bubble(text,kind){const b=document.createElement('div');b.className='bubble '+kind;b.textContent=text;$('chatLog').append(b);$('chatLog').scrollTop=$('chatLog').scrollHeight}
 $('clearEvents').addEventListener('click',()=>$('eventList').innerHTML='');$('username').addEventListener('change',()=>vox?.setProfile({username:$('username').value}));$('quality').addEventListener('change',()=>$('liveQuality').value=$('quality').value);$('liveQuality').addEventListener('change',()=>$('quality').value=$('liveQuality').value);
-try{$('iceServers').value=localStorage.getItem('voxlink.iceServers.v230')||'';$('meteredDomain').value=localStorage.getItem('voxlink.metered.domain.v230')||'';$('meteredApiKey').value=localStorage.getItem('voxlink.metered.key.v230')||'';$('meteredRegion').value=localStorage.getItem('voxlink.metered.region.v230')||''}catch{}
+try{$('iceServers').value=localStorage.getItem('voxlink.iceServers.v231')||'';$('meteredDomain').value=localStorage.getItem('voxlink.metered.domain.v231')||'';$('meteredApiKey').value=localStorage.getItem('voxlink.metered.key.v231')||'';$('meteredRegion').value=localStorage.getItem('voxlink.metered.region.v231')||'';$('turnUsername').value=localStorage.getItem('voxlink.turn.username.v231')||'9bd02e7a684e62be41a9c878';}catch{}
 function validateIce(servers){if(!Array.isArray(servers)||!servers.length)throw Error('باید آرایه‌ای از ICE Serverها وارد کنید');for(const item of servers){if(!item||!item.urls)throw Error('هر سرور باید فیلد urls داشته باشد');const urls=Array.isArray(item.urls)?item.urls:[item.urls];if(urls.some(u=>/^turns?:/i.test(u))&&(!item.username||!item.credential))throw Error('برای TURN نام کاربری و رمز لازم است')}return servers}
-$('saveMetered').addEventListener('click',async()=>{try{if(vox?.pc)throw Error('ابتدا اتصال فعال را قطع کن.');const domain=$('meteredDomain').value.trim().replace(/^https?:\/\//i,'').replace(/\/$/,'');const key=$('meteredApiKey').value.trim();if((domain&&!key)||(!domain&&key))throw Error('برای Metered هم دامنه و هم Credential API Key لازم است.');if(domain&&!/^[a-z0-9.-]+\.metered\.live$/i.test(domain))throw Error('دامنه باید مانند yourapp.metered.live باشد.');if(domain){localStorage.setItem('voxlink.metered.domain.v230',domain);localStorage.setItem('voxlink.metered.key.v230',key);localStorage.setItem('voxlink.metered.region.v230',$('meteredRegion').value)}else{['voxlink.metered.domain.v230','voxlink.metered.key.v230','voxlink.metered.region.v230','voxlink.metered.cachedIce.v230'].forEach(k=>localStorage.removeItem(k))}vox=null;await init();log('تنظیمات Metered ذخیره و بارگذاری شد')}catch(e){log(e.message,'error');notice(e.message,'error')}});
-$('fetchTurn').addEventListener('click',async()=>{try{const domain=$('meteredDomain').value.trim().replace(/^https?:\/\//i,'').replace(/\/$/,'');const key=$('meteredApiKey').value.trim();if(!domain||!key)throw Error('ابتدا دامنه Metered و Credential API Key را وارد کن.');if(!/^[a-z0-9.-]+\.metered\.live$/i.test(domain))throw Error('دامنه باید مانند yourapp.metered.live باشد.');const url=new URL(`https://${domain}/api/v1/turn/credentials`);url.searchParams.set('apiKey',key);if($('meteredRegion').value)url.searchParams.set('region',$('meteredRegion').value);$('fetchTurn').disabled=true;const res=await fetch(url,{cache:'no-store'});if(!res.ok)throw Error(`Metered پاسخ ${res.status} داد؛ دامنه/API Key را بررسی کن.`);const servers=validateIce(await res.json());$('iceServers').value=JSON.stringify(servers,null,2);localStorage.setItem('voxlink.metered.cachedIce.v230',JSON.stringify(servers));localStorage.setItem('voxlink.metered.domain.v230',domain);localStorage.setItem('voxlink.metered.key.v230',key);localStorage.setItem('voxlink.metered.region.v230',$('meteredRegion').value);log(`Metered موفق: ${servers.length} ICE server دریافت شد.`);notice('اتصال به Metered موفق بود. هر دو دستگاه را با همین تنظیمات راه‌اندازی کن.','')}catch(e){log(e.message,'error');notice(e.message,'error')}finally{$('fetchTurn').disabled=false}});
-$('saveIce').addEventListener('click',async()=>{try{if(vox?.pc)throw Error('ابتدا اتصال فعال را قطع کن.');const raw=$('iceServers').value.trim();if(raw){localStorage.setItem('voxlink.iceServers.v230',JSON.stringify(validateIce(JSON.parse(raw))))}else localStorage.removeItem('voxlink.iceServers.v230');vox=null;await init();log('ICE Servers دستی ذخیره شدند.')}catch(e){log(e.message,'error');notice(e.message,'error')}});
-$('resetIce').addEventListener('click',async()=>{if(vox?.pc){log('ابتدا اتصال فعال را قطع کن.','warn');return}localStorage.removeItem('voxlink.iceServers.v230');$('iceServers').value='';vox=null;await init();log('تنظیم دستی پاک شد؛ تنظیم Metered یا STUN پیش‌فرض فعال است.','warn')});
+
+$('saveTurnCredentials').addEventListener('click',async()=>{try{if(vox?.pc)throw Error('ابتدا اتصال فعال را قطع کن.');const username=$('turnUsername').value.trim(),password=$('turnPassword').value.trim();if(!username||!password)throw Error('Username و Password هر دو الزامی هستند.');localStorage.setItem('voxlink.turn.username.v231',username);localStorage.setItem('voxlink.turn.password.v231',password);localStorage.removeItem('voxlink.iceServers.v231');$('iceServers').value='';vox=null;await init();log('اعتبارنامه TURN ذخیره شد؛ مسیرهای P2P و Relay مجاز هستند.');notice('TURN فعال شد. این تنظیم را روی دستگاه دوم هم جداگانه وارد کن.','')}catch(e){log(e.message,'error');notice(e.message,'error')}});
+$('clearTurnCredentials').addEventListener('click',async()=>{if(vox?.pc){log('ابتدا اتصال فعال را قطع کن.','warn');return}['voxlink.turn.username.v231','voxlink.turn.password.v231'].forEach(k=>localStorage.removeItem(k));$('turnPassword').value='';vox=null;await init();log('اعتبارنامه TURN از این مرورگر پاک شد.','warn')});
+$('saveMetered').addEventListener('click',async()=>{try{if(vox?.pc)throw Error('ابتدا اتصال فعال را قطع کن.');const domain=$('meteredDomain').value.trim().replace(/^https?:\/\//i,'').replace(/\/$/,'');const key=$('meteredApiKey').value.trim();if((domain&&!key)||(!domain&&key))throw Error('برای Metered هم دامنه و هم Credential API Key لازم است.');if(domain&&!/^[a-z0-9.-]+\.metered\.live$/i.test(domain))throw Error('دامنه باید مانند yourapp.metered.live باشد.');if(domain){localStorage.setItem('voxlink.metered.domain.v231',domain);localStorage.setItem('voxlink.metered.key.v231',key);localStorage.setItem('voxlink.metered.region.v231',$('meteredRegion').value)}else{['voxlink.metered.domain.v231','voxlink.metered.key.v231','voxlink.metered.region.v231','voxlink.metered.cachedIce.v231'].forEach(k=>localStorage.removeItem(k))}vox=null;await init();log('تنظیمات Metered ذخیره و بارگذاری شد')}catch(e){log(e.message,'error');notice(e.message,'error')}});
+$('fetchTurn').addEventListener('click',async()=>{try{const domain=$('meteredDomain').value.trim().replace(/^https?:\/\//i,'').replace(/\/$/,'');const key=$('meteredApiKey').value.trim();if(!domain||!key)throw Error('ابتدا دامنه Metered و Credential API Key را وارد کن.');if(!/^[a-z0-9.-]+\.metered\.live$/i.test(domain))throw Error('دامنه باید مانند yourapp.metered.live باشد.');const url=new URL(`https://${domain}/api/v1/turn/credentials`);url.searchParams.set('apiKey',key);if($('meteredRegion').value)url.searchParams.set('region',$('meteredRegion').value);$('fetchTurn').disabled=true;const res=await fetch(url,{cache:'no-store'});if(!res.ok)throw Error(`Metered پاسخ ${res.status} داد؛ دامنه/API Key را بررسی کن.`);const servers=validateIce(await res.json());$('iceServers').value=JSON.stringify(servers,null,2);localStorage.setItem('voxlink.metered.cachedIce.v231',JSON.stringify(servers));localStorage.setItem('voxlink.metered.domain.v231',domain);localStorage.setItem('voxlink.metered.key.v231',key);localStorage.setItem('voxlink.metered.region.v231',$('meteredRegion').value);log(`Metered موفق: ${servers.length} ICE server دریافت شد.`);notice('اتصال به Metered موفق بود. هر دو دستگاه را با همین تنظیمات راه‌اندازی کن.','')}catch(e){log(e.message,'error');notice(e.message,'error')}finally{$('fetchTurn').disabled=false}});
+$('saveIce').addEventListener('click',async()=>{try{if(vox?.pc)throw Error('ابتدا اتصال فعال را قطع کن.');const raw=$('iceServers').value.trim();if(raw){localStorage.setItem('voxlink.iceServers.v231',JSON.stringify(validateIce(JSON.parse(raw))))}else localStorage.removeItem('voxlink.iceServers.v231');vox=null;await init();log('ICE Servers دستی ذخیره شدند.')}catch(e){log(e.message,'error');notice(e.message,'error')}});
+$('resetIce').addEventListener('click',async()=>{if(vox?.pc){log('ابتدا اتصال فعال را قطع کن.','warn');return}localStorage.removeItem('voxlink.iceServers.v231');$('iceServers').value='';vox=null;await init();log('تنظیم دستی پاک شد؛ تنظیم Metered یا STUN پیش‌فرض فعال است.','warn')});
 init();if(!window.isSecureContext&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1')notice('برای دسترسی به دوربین، میکروفون و اشتراک صفحه باید HTTPS یا localhost داشته باشید.','warn');
 })();
 </script>
